@@ -76,3 +76,8 @@ Unlike post-training quantization (PTQ) or standard QAT frameworks that fall bac
       year         = {2026},
       howpublished = {\url{https://github.com/eDurphy/QATNN-HFP}}
     }
+
+
+## License
+
+This project is released under the terms specified in the [LICENSE](LICENSE) file.
