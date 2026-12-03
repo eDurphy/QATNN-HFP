@@ -1,43 +1,78 @@
-# QATNN-HFP — Paper README
+# QATNN-HFP
+**Quantized Adaptive Trainer Neural Network — Hybrid Fixed-Point**
 
-Reader's guide to **QATNN-HFP-EN.pdf**: *Quantized Adaptive Trainer Neural Network – Hybrid Fixed Point* — a ternary, integer-only training and inference regime in formal academic English (translated from Italian).
+[![Paper (EN)](https://img.shields.io/badge/Paper-English_PDF-blue)](QATNN-HFP_EN.pdf)
+[![Paper (IT)](https://img.shields.io/badge/Paper-Italian_PDF-green)](QATNN-HFP_IT.pdf)
+[![Applied Case Study](https://img.shields.io/badge/Applied_Derivative-PII--RM_Agent-purple)](https://github.com/eDurphy/PII-RM-Agent)
 
-## What this paper is
+> **Applied Case Study:** This repository contains the theoretical architecture and mathematical formulation (§1–§9) of **QATNN-HFP**. A domain-specific, text-only derivative of this architecture is deployed in **[PII-RM Agent](https://github.com/eDurphy/PII-RM-Agent)** to perform offline, CPU-driven PII pseudo-anonymization (translating sensitive context into structured placeholders such as `[NOME_1]`).
 
-> Unlike ternary engines that impose quantization as an afterthought, QATNN makes the trit the unit of account of the whole matrix traversal — forward and backward in integer arithmetic only — and confines floating point to vector normalizations; thus it obtains multiplier-free inference at ~1.6 bits per weight without ternary training freezing.
+---
 
-- **Thesis:** quantization designed as the arithmetic regime of the engine, not as post-hoc compression.
-- **Scope:** bit-exact spec of every operator (§1–§9), threshold-reachability analysis (§7), honest split between verified core and `[MIO]`-marked extensions.
-- **Status:** English translation of the author's Italian draft. Formulas, code tokens (`__builtin_clz`, `>>`/`<<`, `int64_t sum_abs = 0;`), variable names, numeric values and all citations preserved character-for-character. Only Italian prose *inside* equation boxes was rendered into English. Tight source spacing (e.g. `output:If γshift…`) kept for fidelity.
+## Abstract
 
-## File
+**QATNN-HFP** is a ternary (`{-1, 0, +1}`) neural network training and inference architecture designed for native execution on integer ALUs without floating-point matrix multipliers.
 
-- `QATNN-HFP-EN.pdf` — PDF file, 196 paragraphs in original order, same Title/Heading styles, bold/italic/code emphasis, 182 Office-Math equations byte-identical, both figures, 38 hyperlinks, 34 bookmarks, headers/footers intact.
+Unlike post-training quantization (PTQ) or standard QAT frameworks that fall back to FP32/BF16 during backpropagation, QATNN-HFP executes **both forward and backward matrix traversals in fixed-point/integer arithmetic**, confining floating-point strictly to vector normalizations (`RMSNorm`), temporal state updates (`RWKV-6`), and terminal loss computation (`Softmax / Cross-Entropy`).
 
-## How to read it (10 sections)
+---
 
-1. **Base architecture + forward pass** — ternary weights {-1,0,+1}, adds/subs replace MACs, per-layer `decay`, `γraw=(Σ|shadow|)≫(31−clz(N))`, `γshift` pure-shift scaling, **SiLUNS** division-free SiLU (`x≥0→x`, `0>x>−41900→x≫2`, `x≤−41900→−(x≫2)−20950`, `C0`-continuous, `O(1)`), 1.625 bit/weight packing (≈3.25 MiB at 4096×4096, −80%).
-2. **Hysteresis map** — Shadow(Q16.15)→trit with `T=213`, asymmetric transitions, uniform trit init + Gaussian shadow init, STE unlocks zero trits, SIMD keeps zero-skip omitted in forward.
-3. **Chunks + memory** — `I_X.bin` [Input][Trit][Output][decay][gamma_shift] + `S_X.bin` [Shadow][decay Weight], selective mmap, `I_{X+1}` transposed-trit rule, async double-buffered prefetch, max 2 layers resident.
-4. **Formats + HFP contract** — Shadow Q16.15, Output Q16.15, Grad Q4.11, LR UQ0.16, Acc_Err UQ7.25, Acc_Grad int64, `γshift` int8. Zero FPU in matrix path; FP32 only for RMSNorm, RWKV state, Softmax/Cross-Entropy.
-4.1/4.2 **RWKV language integration** — no attention / spatial softmax; RWKV-6 Finch linear recurrence + Pre-Norm + SwiGLU (`ff=SiLUNS(Wg·x)·(Wu·x)`), ternary embedding + BPE.
-5. **Error + gradient** — `ErrorL=ŷ−y`, `∂Loss/∂Output=2(Output−Target)`, `ErrorX=Tritᵀ_{X+1}×Error_{X+1}`, `GX=(Error_{X+1}⊗InputX)≫19` clipped to [−2047,+2047], rank-1 row-by-row (14 GB at 7B, not 26 GB — 26 GB holds only past 13B params), int64 Q32.30 staging.
-6. **Decay (UQ4.12)** — `decayWeight` init from `0.5·log2(Nin)`, `Gdecay=((Σ|E·X|)≫8)&0xFFFF`, `Δ=(G·LR)≫15`, `decay=decayWeight≫12` clipped 0–15.
-7. **Update + 4 levers** — `ΔShadow=(G·LR)≫(12−Update_Gain)`, gain default 0; grad-scale 8-step average, σ=2048 init, WSD warmup-10 + stall-halving. Reachability: T=213 → min |G|=14 at max LR, 96.0% live pairs; T=8192 → 513, 40.3%.
-8. **8-inference cycle** — 7× accumulate Acc_Err/Acc_Grad, 8th: `GAvg≫3`, `LR=max(64,min(65535,|GAvg|+(AccErr≫(9+Cooling))))`, floor 64, Cooling+Shift grows the divisor.
-9. **Layer cut** — `min(tot,max(40,tot),42949672)×p100`, 40 = compact-model floor, integer truncation only.
-10. **References** — BitNet b1.58, RWKV, integer-arithmetic inference (Jacob et al.), Sparse-BitNet / TernaryLM 2026 preprints, BPE, SiLU, HPC I/O overlap.
+## Key Architectural Mechanisms
 
-## Reproducibility / verification notes
+1. **Dual-Scale Ternary Forward Pass (§1):**
+   * Replaces floating-point MACs with ternary weights `{-1, 0, +1}`, a learned per-channel integer `decay` shift (`UQ4.12`), and a global layer scale `gamma_shift` computed via hardware bit-scan (`__builtin_clz`) without `log2` or `double`.
+   * Preserves dense SIMD vectorization in the forward pass (no branch misprediction on zero trits) while unlocking zero-trit updates via **Straight-Through Estimator (STE)** in backpropagation.
 
-- 182/182 equations byte-identical to source; zero Italian words or accented characters remaining in prose (citations excluded).
-- Package check: identical paragraph order/styles, media, relationships, links and bookmarks vs source.
-- Reachability table (§7) is analytic derivation from the stated update rule, not multi-seed measured means — flagged as future work in the paper.
-- BITCOS ≥51%-zero probe (`qat_fit_bitcos`) exists; dynamic format switch not implemented.
-- Italian normative companion (code-aligned r1): `QATNN-HFP-r1.md` rewritten in English.
+2. **SiLUNS — Division-Free Activation (§1):**
+   * Piecewise bit-shift approximation of SiLU in `Q16.15` (`C⁰`-continuous across inflection point `X_min = -41900`), executing in $O(1)$ ALU cycles with zero divisions or exponentials.
 
-## Cite
+3. **Hysteresis Shadow-to-Trit Mapping (§2):**
+   * `Q16.15` shadow weights (`int32_t`, initialized with Gaussian noise `σ = 2048`) transition into active trits through asymmetric hysteresis thresholds (`T = 213`), preventing weight oscillation without freezing updates.
 
-QATNN-HFP (EN). *Quantized Adaptive Trainer Neural Network – Hybrid Fixed Point.* English translation of author's Italian manuscript. File: `QATNN-HFP-EN.pdf`.
+4. **1.625-bit Packing & Memory-Bounded Streaming (§3):**
+   * Packs 128 ternary weights into 26 bytes (**1.625 bits/weight**, `~3.25 MiB` per `4096×4096` matrix, `-80%` vs. 8-bit / `-90%` vs. 16-bit), with **BITCOS** (`1.485 bits/weight`) compatibility at `≥51%` sparsity.
+   * Partitions models into isolated layer chunks (`I_X.bin` for forward/inference, `S_X.bin` for shadow optimizer state) streamed via asynchronous double-buffered `mmap` (`STREAM_MAX_RESIDENT = 2`), opening `I_{X+1}.bin` on the fly during backprop to fetch transposed trits (`Trit^T`).
 
-Key external refs: Ma et al. BitNet b1.58 (arXiv:2402.17764), BitNet 2B4T (arXiv:2504.12285), Peng et al. RWKV (arXiv:2305.13048), Jacob et al. integer-arithmetic-only inference (arXiv:1712.05877), Sennrich et al. BPE (arXiv:1508.07909), Elfwing et al. SiLU (arXiv:1702.03118).
+5. **On-the-Fly Rank-1 Backpropagation (§5–§7):**
+   * Computes outer-product gradients (`GX = (Error_{X+1} ⊗ Input_X) >> 19`, clipped to `[-2047, +2047]` in `Q4.11`) **row-by-row** without materializing full gradient matrices in RAM — reducing gradient memory footprint to fractions of a megabyte (keeping 7B-scale block training within a 14 GB memory envelope).
+
+6. **Division-Free 8-Inference Adaptive Cycle & Layer Cut (§8–§9):**
+   * Accumulates `Acc_Err` (`UQ7.25`) and `Acc_Grad` (`int64_t`) over 7 inferences and updates the `UQ0.16` learning rate on the 8th step using `G_Avg >> 3`, explicit bit-shift simulated annealing (`9 + Cooling_Shift`), and a minimum floor of `64`.
+   * Supports adaptive depth execution (`%X` Layer Cut) in pure integer C arithmetic.
+
+7. **RWKV-6 Linear Recurrence Integration (§4.2):**
+   * Eliminates quadratic spatial Softmax/Attention in favor of **RWKV-6 (Finch)** linear recurrence, Pre-Norm, and SwiGLU blocks driven by `SiLUNS` and ternary byte-level BPE embeddings.
+
+---
+
+## Hybrid Fixed-Point (HFP) Numeric Contract
+
+| Component | Representation | Domain / Precision | Role |
+| :--- | :---: | :---: | :--- |
+| **Active Weights (`Trit`)** | 1.625-bit packed | `{-1, 0, +1}` | Forward & transposed backward matrix ops |
+| **Shadow Weights** | `int32_t` | `Q16.15` (`T = 213`) | Continuous latent accumulator (`σ = 2048` init) |
+| **Layer Activations** | `int32_t` | `Q16.15` | Raw & `gamma_shift`-scaled neuron outputs |
+| **Channel Decay** | `uint16_t` | `UQ4.12` (`>> 12` cut) | Learned per-channel bit-shift attenuation |
+| **Global Layer Scale** | `int8_t` | `[-31, +31]` | Output bit-shift derived via `__builtin_clz` |
+| **Gradients (`GX`)** | `int16_t` | `Q4.11` (`[-2047, +2047]`) | Row-by-row rank-1 gradient (`int64_t Q32.30` staging) |
+| **Learning Rate (`LR`)** | `uint16_t` | `UQ0.16` (`min = 64`) | 8-step adaptive schedule with `Cooling_Shift` |
+| **Error Accumulator** | `uint32_t` | `UQ7.25` | 7-step absolute error sum |
+| **Stabilization & Loss** | `float / double` | `FP32 / FP64` | Isolated strictly to `RMSNorm`, `RWKV` state, `Softmax/CE` |
+
+---
+
+## Repository Contents
+
+* **[`QATNN-HFP_EN.pdf`](QATNN-HFP_EN.pdf)** — Complete English research paper: architecture, bit-exact operator specifications (§1–§9), and theoretical derivations.
+* **[`QATNN-HFP_IT.pdf`](QATNN-HFP_IT.pdf)** — Original Italian research manuscript.
+
+---
+
+## Citation
+
+    @misc{zilli2026qatnnhfp,
+      author       = {Zilli, Otello},
+      title        = {QATNN-HFP: Quantized Adaptive Trainer Neural Network -- Hybrid Fixed Point},
+      year         = {2026},
+      howpublished = {\url{https://github.com/eDurphy/QATNN-HFP}}
+    }
