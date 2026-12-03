@@ -2,7 +2,7 @@
 **Quantized Adaptive Trainer Neural Network — Hybrid Fixed-Point**
 
 [![Paper (EN)](https://img.shields.io/badge/Paper-English_PDF-blue)](QATNN-HFP_EN.pdf)
-[![Original Paper (IT)](https://img.shields.io/badge/Paper-Italian_PDF-green)](QATNN-HFP_IT.pdf)
+[![Paper (IT)](https://img.shields.io/badge/Paper-Italian_PDF-green)](QATNN-HFP_IT.pdf)
 [![Applied Case Study](https://img.shields.io/badge/Applied_Derivative-PII--RM_Agent-purple)](https://github.com/eDurphy/PII-RM-Agent)
 
 > **Applied Case Study:** This repository contains the theoretical architecture and mathematical formulation (§1–§9) of **QATNN-HFP**. A domain-specific, text-only derivative of this architecture is deployed in **[PII-RM Agent](https://github.com/eDurphy/PII-RM-Agent)** to perform offline, CPU-driven PII pseudo-anonymization (translating sensitive context into structured placeholders such as `[NOME_1]`).
